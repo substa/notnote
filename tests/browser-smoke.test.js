@@ -83,6 +83,7 @@ class DevToolsClient {
     const result = await this.call("Runtime.evaluate", {
       expression,
       returnByValue: true,
+      awaitPromise: true,
     });
     if (result.exceptionDetails)
       throw new Error(result.exceptionDetails.text || "Evaluation failed");
@@ -94,7 +95,7 @@ class DevToolsClient {
   }
 }
 
-test("the browser starts and installs core interactions", async (context) => {
+test("the browser starts, restores cached notes, and synchronizes without blocking editing", async (context) => {
   const chrome = chromeExecutable();
   if (!chrome || typeof WebSocket === "undefined") {
     context.skip("Chrome and WebSocket support are required");
@@ -205,6 +206,101 @@ test("the browser starts and installs core interactions", async (context) => {
       );
     });
     assert.deepEqual(errors, []);
+
+    // Restore a real IndexedDB replica while the API status request is stalled.
+    // The editor must become usable before that request is released.
+    await client.value(`(async () => {
+      await navigator.serviceWorker.ready;
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open("notnote-graph-v1", 3);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      await new Promise((resolve, reject) => {
+        const transaction = db.transaction(["remoteGraphs", "remoteOperations"], "readwrite");
+        transaction.objectStore("remoteGraphs").put({
+          status: { enabled: true, name: "Cached graph", config: {} },
+          settings: { schemaVersion: 1, theme: "system", journal: {} },
+          files: { config: {}, files: [{
+            path: "pages/cached.md", name: "cached.md", folder: "pages",
+            content: "- Available without waiting", revision: "1",
+          }] },
+          operations: [],
+        }, "/api/graph");
+        transaction.objectStore("remoteOperations").put([], "/api/graph");
+        transaction.oncomplete = resolve;
+        transaction.onerror = () => reject(transaction.error);
+      });
+      db.close();
+      history.replaceState({}, "", "/pages/cached");
+    })()`);
+    await client.call("Page.addScriptToEvaluateOnNewDocument", {
+      source: `(() => {
+        const originalFetch = window.fetch;
+        window.fetch = async (input, options) => {
+          const url = new URL(typeof input === "string" ? input : input.url, location.href);
+          if (!url.pathname.startsWith("/api/graph/")) return originalFetch(input, options);
+          const endpoint = url.pathname.slice("/api/graph".length);
+          let payload = {};
+          if (endpoint === "/status") {
+            await new Promise((resolve) => { window.releaseNotnoteStatus = resolve; });
+            payload = { enabled: true, name: "Cached graph", config: {} };
+          } else if (endpoint === "/settings") {
+            payload = { schemaVersion: 1, theme: "system", journal: {} };
+          } else if (endpoint === "/manifest") {
+            payload = { config: {}, files: [{
+              path: "pages/cached.md", name: "cached.md", folder: "pages", revision: "2",
+            }] };
+          } else if (endpoint === "/file") {
+            payload = { content: "- Updated in background", revision: "2" };
+          }
+          return new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } });
+        };
+      })();`,
+    });
+    await client.call("Page.reload");
+    const cachedDeadline = Date.now() + 5000;
+    let cachedReady = false;
+    while (Date.now() < cachedDeadline) {
+      cachedReady = await client.value(`Boolean(
+        window.releaseNotnoteStatus &&
+        !document.querySelector("#app")?.classList.contains("initial-loading") &&
+        document.querySelector("#outliner")?.textContent.includes("Available without waiting")
+      )`);
+      if (cachedReady) break;
+      await delay(50);
+    }
+    assert.equal(cachedReady, true, "cached notes remained blocked by the stalled API");
+    assert.equal(await client.value(`(() => {
+      document.querySelector(".graph-block-content").click();
+      window.cachedNoteField = document.querySelector("#outliner textarea");
+      return Boolean(window.cachedNoteField?.isConnected);
+    })()`), true);
+    await client.value("window.releaseNotnoteStatus()");
+    const syncDeadline = Date.now() + 5000;
+    while (Date.now() < syncDeadline) {
+      if (await client.value('document.querySelector("#saveState")?.textContent === "Ready"')) break;
+      await delay(50);
+    }
+    assert.equal(await client.value(
+      'window.cachedNoteField.isConnected && window.cachedNoteField.value.includes("Available without waiting")',
+    ), true, "background synchronization replaced the active editor");
+    await client.value(`(() => {
+      document.querySelector("#fileName").focus();
+      window.cachedNoteField.dispatchEvent(new FocusEvent("blur"));
+    })()`);
+    await delay(100);
+    await client.value('window.dispatchEvent(new Event("focus"))');
+    const refreshDeadline = Date.now() + 5000;
+    let refreshed = false;
+    while (Date.now() < refreshDeadline) {
+      refreshed = await client.value(
+        'document.querySelector("#outliner")?.textContent.includes("Updated in background")',
+      );
+      if (refreshed) break;
+      await delay(50);
+    }
+    assert.equal(refreshed, true, "background synchronization did not update the cached note");
   } finally {
     client?.close();
     browser.kill("SIGTERM");

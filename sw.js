@@ -3,7 +3,7 @@
  * Shell files are immutable within a generated revision; user assets use a separate
  * size-limited cache.
  */
-const CACHE = "notnote-editor-be1c3083fc4d";
+const CACHE = "notnote-editor-a3e2813f27e6";
 const ASSET_CACHE = "notnote-graph-assets-v1";
 const SETTINGS_CACHE = "notnote-pwa-settings-v1";
 const MAX_ASSET_ENTRIES = 100;
@@ -248,23 +248,25 @@ function handleGraphAsset(event) {
 async function shellResponse(request) {
   const cache = await caches.open(CACHE);
   const navigation = request.mode === "navigate";
-  const key = navigation ? "./index.html" : request;
+  const key =
+    navigation && !STATIC_PATHS.has(new URL(request.url).pathname)
+      ? "./index.html"
+      : request;
+  const cached = await cache.match(key, { ignoreSearch: true });
+  // Keep each revision's shell consistent and launch without network waits.
+  // Registration checks for a new worker in the background; its installation
+  // fetches the next revision rather than mixing new files into this one.
+  if (cached) return cached;
   try {
-    // Brave can keep an old controlling worker across full browser restarts.
-    // Always validate the shell online so it cannot indefinitely serve an old
-    // bundle that contains obsolete synchronization/conflict behavior.
     const response = await fetch(request, { cache: "no-store" });
     if (!response.ok) throw new Error(`Shell request failed (${response.status})`);
     await cache.put(key, response.clone());
     return response;
   } catch {
-    return (
-      (await cache.match(key, navigation ? undefined : { ignoreSearch: true })) ||
-      new Response("Application unavailable offline", {
-        status: 503,
-        headers: { "Content-Type": "text/plain; charset=utf-8" },
-      })
-    );
+    return new Response("Application unavailable offline", {
+      status: 503,
+      headers: { "Content-Type": "text/plain; charset=utf-8" },
+    });
   }
 }
 

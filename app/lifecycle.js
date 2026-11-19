@@ -458,15 +458,11 @@ export async function syncOfflineGraph(lockHeld = false) {
         const current =
           state.graphPage &&
           pages.find((page) => page.path === state.graphPage.path);
-        if (
-          current &&
-          (!state.dirty || pendingPaths.length) &&
-          graphEditorIsActive()
-        ) {
-          // Foreground reconciliation may finish after an autosave while the
-          // user is still typing. The replica is current; defer only the DOM.
+        if (current && (state.dirty || graphEditorIsActive())) {
+          // Cached startup lets the user edit while reconciliation is in flight.
+          // Never replace that work, even when older queued writes were synced.
           session.remoteRefreshPending = true;
-        } else if (current && (!state.dirty || pendingPaths.length)) {
+        } else if (current) {
           state.graphPage = current;
           state.graphDocument = Graph.parseDocument(current.content);
           restoreGraphCollapse();

@@ -77,10 +77,11 @@ app.classList.add("initial-loading");
 saveState.textContent = "Loading…";
 (async () => {
   try {
-    // Cold starts are network-first: opening an installed PWA must not expose
-    // an IndexedDB replica before checking the authoritative server. connect()
-    // still falls back to that replica when the server is genuinely offline.
-    const remote = await Graph.RemoteGraphStore.connect("/api/graph");
+    // Show the saved replica immediately, even when the network is reachable
+    // but slow. Reconcile with the server only after revealing the workspace.
+    const remote = await Graph.RemoteGraphStore.connect("/api/graph", {
+      preferCache: true,
+    });
     session.graphStore = remote;
     session.graphSettings = null;
     await loadGraphSettings();
@@ -95,8 +96,6 @@ saveState.textContent = "Loading…";
     // performs a final scan that closes the startup manifest/event race.
     watchRemoteGraph();
     saveState.textContent = graphStatusLabel();
-    // An offline fallback may become reachable while startup is still running.
-    if (remote.offline || remote.pendingCount) await syncOfflineGraph();
     return;
   } catch {}
   try {
@@ -117,16 +116,22 @@ saveState.textContent = "Loading…";
   } catch {}
   if (!state.dirty)
     loadInitialDocument({ preserveGraphRoute: Boolean(graphRoute()) });
-})().finally(async () => {
+})().finally(() => {
   if (initialSettingsTab) {
     const tab =
       initialSettingsTab === "git" && !session.graphStore?.isRemote
         ? "general"
         : initialSettingsTab;
     history.replaceState({ notnoteSettings: tab }, "", settingsRouteUrl(tab));
-    await showSettings(tab, { routeNavigation: true });
+    // Settings panels may fetch remote details; never keep startup hidden for them.
+    showSettings(tab, { routeNavigation: true }).catch(() => {});
   }
   app.classList.remove("initial-loading");
+  if (
+    session.graphStore?.isRemote &&
+    (session.graphStore.offline || session.graphStore.pendingCount)
+  )
+    void syncOfflineGraph();
 });
 
 if ("launchQueue" in window) {
@@ -140,6 +145,7 @@ if ("launchQueue" in window) {
   });
 }
 if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
+  const hadController = Boolean(navigator.serviceWorker.controller);
   navigator.serviceWorker
     .register("sw.js", { updateViaCache: "none" })
     .then((registration) => {
@@ -151,9 +157,10 @@ if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     syncAssetCacheSize();
     // The old worker may have served an obsolete cached shell for this launch.
-    // Adopt the newly installed bundle immediately instead of requiring the user
-    // to refresh manually. Never discard an edit already in progress.
+    // Adopt updates without a manual refresh, but do not reload on the first
+    // installation (no stale controller) or discard an edit already in progress.
     if (
+      !hadController ||
       workerReloading ||
       state.dirty ||
       session.activeGraphBlock?.field?.isConnected ||
