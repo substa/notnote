@@ -2498,12 +2498,15 @@ body.image-lightbox-open {
   margin: 0 0 20px 21px;
   color: var(--muted);
   font-size: 11px;
+  overflow-wrap: anywhere;
 }
 .zoom-breadcrumb button {
+  max-width: 100%;
   padding: 0;
   border: 0;
   background: transparent;
   color: var(--accent);
+  text-align: left;
 }
 .context-block-row {
   display: grid;

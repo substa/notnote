@@ -223,7 +223,7 @@ test("the browser starts, restores cached notes, and synchronizes without blocki
           settings: { schemaVersion: 1, theme: "system", journal: {} },
           files: { config: {}, files: [{
             path: "pages/cached.md", name: "cached.md", folder: "pages",
-            content: "- Available without waiting", revision: "1",
+            content: "- Available without waiting\\n  - Parent & child\\n    - Nested block", revision: "1",
           }] },
           operations: [],
         }, "/api/graph");
@@ -271,6 +271,23 @@ test("the browser starts, restores cached notes, and synchronizes without blocki
       await delay(50);
     }
     assert.equal(cachedReady, true, "cached notes remained blocked by the stalled API");
+    assert.deepEqual(await client.value(`(async () => {
+      const breadcrumb = document.querySelector("#zoomBreadcrumb");
+      const trail = () => [...breadcrumb.querySelectorAll("[data-zoom-ancestor], [aria-current]")]
+        .map((item) => item.textContent);
+      [...document.querySelectorAll("[data-block-bullet]")].at(-1).click();
+      await new Promise(requestAnimationFrame);
+      const nested = trail();
+      [...breadcrumb.querySelectorAll("[data-zoom-ancestor]")].at(-1).click();
+      await new Promise(requestAnimationFrame);
+      const parent = trail();
+      breadcrumb.querySelector("[data-clear-zoom]").click();
+      return { nested, parent, cleared: breadcrumb.hidden };
+    })()`), {
+      nested: ["Available without waiting", "Parent & child", "Nested block"],
+      parent: ["Available without waiting", "Parent & child"],
+      cleared: true,
+    });
     assert.equal(await client.value(`(() => {
       document.querySelector(".graph-block-content").click();
       window.cachedNoteField = document.querySelector("#outliner textarea");

@@ -80,9 +80,12 @@ export function graphBlockLocation(
 ) {
   for (let index = 0; index < blocks.length; index++) {
     const block = blocks[index];
-    if (block.id === id) return { block, blocks, index, parent };
+    if (block.id === id) return { block, blocks, index, parent, ancestors: [] };
     const nested = graphBlockLocation(id, block.children, block);
-    if (nested) return nested;
+    if (nested) {
+      nested.ancestors.unshift(block);
+      return nested;
+    }
   }
   return null;
 }
@@ -190,13 +193,11 @@ function visibleGraphPreamble(lines = []) {
     .trim();
 }
 
-function blockReferenceLabel(uuid) {
-  const resolved = session.graphIndex?.resolveBlock(uuid);
-  if (!resolved) return uuid;
-  const line = resolved.content
+function firstBlockLineLabel(content, fallback) {
+  const line = content
     .split("\n")
     .find((value) => value.trim() && !/^\s*[\w-]+::/.test(value));
-  if (!line) return uuid;
+  if (!line) return fallback;
   return (
     line
       .replace(
@@ -205,8 +206,33 @@ function blockReferenceLabel(uuid) {
       )
       .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2")
       .replace(/\[\[([^\]]+)\]\]/g, "$1")
-      .trim() || uuid
+      .trim() || fallback
   );
+}
+
+function blockReferenceLabel(uuid) {
+  const resolved = session.graphIndex?.resolveBlock(uuid);
+  return resolved ? firstBlockLineLabel(resolved.content, uuid) : uuid;
+}
+
+function zoomBlockLabel(block) {
+  const label = firstBlockLineLabel(block.content, "Block")
+    .replace(/^#{1,6}\s+/, "");
+  return label.length > 80 ? `${label.slice(0, 79).trimEnd()}…` : label;
+}
+
+function renderZoomBreadcrumb(location) {
+  const breadcrumb = $("#zoomBreadcrumb");
+  breadcrumb.hidden = !location;
+  breadcrumb.innerHTML = location
+    ? [
+        `<button type="button" data-clear-zoom>${escapeHtml(state.graphPage?.title || "Page")}</button>`,
+        ...location.ancestors.map(
+          (block) => `<button type="button" data-zoom-ancestor="${escapeHtml(block.id)}">${escapeHtml(zoomBlockLabel(block))}</button>`,
+        ),
+        `<span aria-current="location">${escapeHtml(zoomBlockLabel(location.block))}</span>`,
+      ].join(' <span aria-hidden="true">/</span> ')
+    : "";
 }
 
 function graphTextHtml(text, block) {
@@ -1130,6 +1156,9 @@ export function renderGraphPage() {
     return;
   }
   app.classList.remove("task-view");
+  const zoomLocation = state.graphZoomId
+    ? graphBlockLocation(state.graphZoomId)
+    : null;
   const fragment = document.createDocumentFragment();
   if (state.journalMode && !state.graphZoomId) {
     const pages = orderedJournalPages().slice(0, state.journalLimit);
@@ -1194,8 +1223,7 @@ export function renderGraphPage() {
     }
   } else {
     let roots = state.graphDocument.blocks;
-    if (state.graphZoomId)
-      roots = [graphBlockLocation(state.graphZoomId)?.block].filter(Boolean);
+    if (state.graphZoomId) roots = zoomLocation ? [zoomLocation.block] : [];
     fragment.append(renderBlocks(roots));
     if (!graphDocumentHasEmptyBlock(state.graphDocument))
       fragment.append(
@@ -1210,11 +1238,7 @@ export function renderGraphPage() {
   const preambleText = visibleGraphPreamble(state.graphDocument.preamble);
   preamble.hidden = state.journalMode || !preambleText;
   preamble.textContent = preambleText;
-  const breadcrumb = $("#zoomBreadcrumb");
-  breadcrumb.hidden = !state.graphZoomId;
-  breadcrumb.innerHTML = state.graphZoomId
-    ? `<button type="button" data-clear-zoom>${escapeHtml(state.graphPage?.title || "Page")}</button> / Block`
-    : "";
+  renderZoomBreadcrumb(zoomLocation);
   graphViewDependencies.renderPageHierarchy();
   graphViewDependencies.renderReferences();
   if (state.graphPage?.journalDate && !state.graphZoomId) {
@@ -1364,6 +1388,10 @@ export function commitGraphBlock() {
         content.classList.contains("audio-block-content"),
       );
     field.replaceWith(content);
+  }
+  if (block.id === state.graphZoomId) {
+    const current = $('#zoomBreadcrumb [aria-current="location"]');
+    if (current) current.textContent = zoomBlockLabel(block);
   }
 }
 

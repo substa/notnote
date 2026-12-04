@@ -649,6 +649,7 @@ export function initOutlinerEvents() {
       return;
     }
     if (event.target.closest("[data-clear-zoom]")) {
+      commitGraphBlock();
       state.graphZoomId = null;
       renderGraphPage();
       return;
@@ -682,12 +683,16 @@ export function initOutlinerEvents() {
       if (block) toggleGraphBlockCollapse(block, toggle, document, page);
       return;
     }
-    const bullet = event.target.closest("[data-block-bullet]");
-    if (bullet) {
+    const zoomTarget = event.target.closest(
+      "[data-block-bullet], [data-zoom-ancestor]",
+    );
+    if (zoomTarget) {
+      const blockId =
+        zoomTarget.dataset.blockBullet || zoomTarget.dataset.zoomAncestor;
       if (state.journalMode && pagePath && pagePath !== state.graphPage.path)
-        activateJournalBlock(pagePath, bullet.dataset.blockBullet, "zoom");
+        activateJournalBlock(pagePath, blockId, "zoom");
       else {
-        const block = graphBlockLocation(bullet.dataset.blockBullet)?.block;
+        const block = graphBlockLocation(blockId)?.block;
         if (block) {
           commitGraphBlock();
           block.collapsed = false;
