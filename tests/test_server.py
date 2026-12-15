@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.parse import urlencode
 
 from server import (
     EventBroker,
@@ -141,6 +142,56 @@ class GraphManifestTests(unittest.TestCase):
         self.assertEqual(manifest[0]["path"], "pages/note.md")
         self.assertEqual(manifest[0]["revision"], revision)
         self.assertNotIn("content", manifest[0])
+
+
+class NamespacedPagePathTests(unittest.TestCase):
+    def test_api_round_trips_a_literal_percent_encoded_filename(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            graph = Path(temporary).resolve()
+            path = "pages/Orbea%2FWild.md"
+            renamed_path = "pages/Orbea%2FWild ride.md"
+            target = graph / path
+            other = graph / "pages/Orbea/Wild.md"
+            other.parent.mkdir(parents=True)
+            other.write_text("- Other note\n", encoding="utf-8")
+            target.write_text("- Original\n", encoding="utf-8")
+            handler = object.__new__(NotnoteHandler)
+            handler.headers = {}
+            handler.server = SimpleNamespace(
+                graph=graph, watcher=None, git_sync=None,
+                broker=EventBroker(), mutation_lock=threading.Lock(),
+            )
+
+            def request(method, endpoint, payload=None):
+                handler.path = f"/api/graph/{endpoint}"
+                with patch.object(handler, "request_json", return_value=payload), \
+                     patch.object(handler, "json_response") as response, \
+                     patch.object(handler, "error_json") as error:
+                    getattr(handler, f"do_{method}")()
+                    error.assert_not_called()
+                    response.assert_called_once()
+                    return response.call_args.args[0]
+
+            original = request("GET", "file?" + urlencode({"path": path}))
+            self.assertEqual(original["content"], "- Original\n")
+            saved = request("PUT", "file", {
+                "path": path, "content": "- Edited\n",
+                "expectedRevision": original["revision"],
+            })
+            self.assertEqual(saved["path"], path)
+            self.assertEqual(target.read_text(encoding="utf-8"), "- Edited\n")
+            renamed = request("POST", "rename", {
+                "source": path, "target": renamed_path, "content": "- Edited\n",
+                "expectedRevision": saved["revision"],
+            })
+            self.assertEqual(renamed["path"], renamed_path)
+            self.assertFalse(target.exists())
+            self.assertTrue((graph / renamed_path).is_file())
+            request("DELETE", "file", {
+                "path": renamed_path, "expectedRevision": renamed["revision"],
+            })
+            self.assertFalse((graph / renamed_path).exists())
+            self.assertEqual(other.read_text(encoding="utf-8"), "- Other note\n")
 
 
 class GraphWriteConflictTests(unittest.TestCase):

@@ -569,7 +569,9 @@ class NotnoteHandler(SimpleHTTPRequestHandler):
         """Resolve an API path beneath the graph root and reject symlink escapes."""
         if not self.graph:
             raise FileNotFoundError("No graph configured")
-        relative = PurePosixPath(unquote(raw_path))
+        # Query parameters are already URL-decoded; JSON paths are literal.
+        # A filename can contain %2F without representing a directory separator.
+        relative = PurePosixPath(raw_path)
         if relative.is_absolute() or ".." in relative.parts or not relative.parts:
             raise ValueError("Invalid graph path")
         target = (self.graph / Path(*relative.parts)).resolve()
@@ -582,7 +584,8 @@ class NotnoteHandler(SimpleHTTPRequestHandler):
         relative = PurePosixPath(unquote(raw_path))
         if len(relative.parts) < 2 or relative.parts[0] != "assets":
             raise ValueError("Assets must be stored in assets/")
-        target = self.graph_path(relative.as_posix())
+        # Retain legacy URL decoding for asset references only.
+        target = self.graph_path(unquote(relative.as_posix()))
         assert self.graph
         target.relative_to((self.graph / "assets").resolve())
         return target
@@ -1203,7 +1206,7 @@ class NotnoteHandler(SimpleHTTPRequestHandler):
             source_path = str(payload.get("source", "")); target_path = str(payload.get("target", ""))
             source = self.graph_path(source_path, markdown_only=True)
             target = self.graph_path(target_path, markdown_only=True)
-            path_changed = PurePosixPath(unquote(source_path)).parts != PurePosixPath(unquote(target_path)).parts
+            path_changed = PurePosixPath(source_path).parts != PurePosixPath(target_path).parts
             with self.server.mutation_lock:  # type: ignore[attr-defined]
                 same_entry = target.exists() and source.exists() and os.path.samefile(source, target)
                 if target.exists() and path_changed and not same_entry:
@@ -1212,7 +1215,7 @@ class NotnoteHandler(SimpleHTTPRequestHandler):
                 if expected is not None and source.stat().st_mtime_ns != int(expected):
                     return self.error_json(HTTPStatus.CONFLICT, "The file changed on disk")
                 source_relative = source.relative_to(self.graph).as_posix()
-                target_relative = PurePosixPath(unquote(target_path)).as_posix()
+                target_relative = PurePosixPath(target_path).as_posix()
 
                 def rename_file() -> int:
                     if same_entry and path_changed:
